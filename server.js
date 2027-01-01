@@ -707,6 +707,185 @@ app.put('/api/config', isSuperAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+
+// ============ 反馈平台（数据存于数据仓库 feedback.json） ============
+const FB_PATH = 'feedback.json';
+const FB_CAT_CODES = ['AVE', 'BVE', 'CVE', 'DVE', 'EVE', 'FVE', 'GVE'];
+const FB_CAT_NAMES = {
+  AVE: '想法', BVE: '严重问题', CVE: '非严重问题', DVE: '重大安全事故',
+  EVE: '后端安全事故', FVE: '前端安全事故', GVE: '上游问题'
+};
+const FB_STATUSES = ['待审核', '已确认', '处理中', '已修复', '已关闭', '无法复现', '重复反馈', '不予处理'];
+const FB_PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+
+let fbChain = Promise.resolve();
+async function readFeedbackData() {
+  const raw = await getFileContent(FB_PATH);
+  let data = { reports: [], comments: [] };
+  if (raw && typeof raw === 'object') data = { reports: raw.reports || [], comments: raw.comments || [] };
+  else if (typeof raw === 'string' && raw) {
+    try { const p = JSON.parse(raw); data = { reports: p.reports || [], comments: p.comments || [] }; } catch (e) {}
+  }
+  return data;
+}
+function mutateFeedback(fn) {
+  const run = fbChain.then(async () => {
+    const data = await readFeedbackData();
+    const result = fn(data);
+    data.updatedAt = new Date().toISOString();
+    await saveFileContent(FB_PATH, data, '反馈平台数据更新');
+    return result;
+  });
+  fbChain = run.catch(() => {});
+  return run;
+}
+function fbStr(v, max) {
+  const s = typeof v === 'string' ? v.trim() : (v === undefined || v === null ? '' : String(v).trim());
+  return max && s.length > max ? s.slice(0, max) : s;
+}
+function fbNextSeq(reports, code) {
+  const d = new Date();
+  const prefix = code + String(d.getFullYear()).slice(2) + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  let n = 1;
+  for (const r of reports) {
+    const id = String(r['编号'] || '');
+    if (id.indexOf(prefix) === 0) {
+      const rest = id.slice(prefix.length);
+      if (/^-\d+$/.test(rest)) {
+        const k = parseInt(rest.slice(1), 10);
+        if (k >= n) n = k + 1;
+      } else {
+        n = Math.max(n, 2);
+      }
+    }
+  }
+  return prefix + (n > 1 ? '-' + n : '');
+}
+function fbStats(data) {
+  let fixed = 0, votes = 0;
+  for (const r of data.reports) {
+    const st = r['状态'];
+    if (st === '已修复' || st === '已关闭') fixed++;
+    votes += Number(r['票数']) || 0;
+  }
+  return { total: data.reports.length, fixed, votes };
+}
+function fbCreate(data, body) {
+  const title = fbStr(body['标题'], 80);
+  const reporter = fbStr(body['报告人'], 30);
+  const desc = fbStr(body['详细描述'], 2000);
+  if (!title || !reporter || !desc) {
+    const err = new Error('标题、报告人和详细描述为必填项'); err.statusCode = 400; throw err;
+  }
+  const catRaw = fbStr(body['分类'], 40);
+  const code = (catRaw.match(/^[A-G]VE/) || ['AVE'])[0].slice(0, 3);
+  const category = FB_CAT_CODES.indexOf(code) >= 0 ? code + ' ' + FB_CAT_NAMES[code] : 'AVE 想法';
+  const prio = FB_PRIORITIES.indexOf(fbStr(body['优先级'])) >= 0 ? fbStr(body['优先级']) : 'P3';
+  const isSecurity = ['DVE', 'EVE', 'FVE', 'GVE'].indexOf(code) >= 0;
+  const isPublic = body['是否公开'] === undefined ? !isSecurity : Boolean(body['是否公开']);
+  const contact = fbStr(body['联系方式'], 120);
+  const report = {
+    _id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    '标题': title,
+    '编号': fbNextSeq(data.reports, code),
+    '分类': category,
+    '状态': '待审核',
+    '优先级': prio,
+    '报告人': reporter,
+    '详细描述': desc,
+    '复现步骤': fbStr(body['复现步骤'], 1000),
+    '期望结果': fbStr(body['期望结果'], 1000),
+    '环境信息': fbStr(body['环境信息'], 200),
+    '联系方式': /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) ? contact : '',
+    '是否公开': isPublic,
+    '票数': 0, '浏览量': 0, '收藏数': 0, '精华': false, '置顶': false,
+    '提交时间': new Date().toISOString()
+  };
+  data.reports.push(report);
+  return report;
+}
+function fbPatch(data, id, body) {
+  const report = data.reports.find(r => r._id === id);
+  if (!report) { const err = new Error('工单不存在'); err.statusCode = 404; throw err; }
+  if (body && body.set && typeof body.set === 'object') {
+    if ('状态' in body.set && FB_STATUSES.indexOf(body.set['状态']) >= 0) report['状态'] = body.set['状态'];
+    if ('优先级' in body.set && FB_PRIORITIES.indexOf(body.set['优先级']) >= 0) report['优先级'] = body.set['优先级'];
+    if ('精华' in body.set) report['精华'] = Boolean(body.set['精华']);
+    if ('置顶' in body.set) report['置顶'] = Boolean(body.set['置顶']);
+  }
+  if (body && body.inc && typeof body.inc === 'object') {
+    for (const key of ['票数', '浏览量', '收藏数']) {
+      if (!(key in body.inc)) continue;
+      const delta = Number(body.inc[key]);
+      if (!isFinite(delta) || Math.abs(delta) > 1000) continue;
+      report[key] = Math.max(0, (Number(report[key]) || 0) + Math.trunc(delta));
+    }
+  }
+  return report;
+}
+function fbAddComment(data, reportId, body, official) {
+  const report = data.reports.find(r => r._id === reportId);
+  if (!report) { const err = new Error('工单不存在'); err.statusCode = 404; throw err; }
+  const content = fbStr(body['内容'], 500);
+  if (!content) { const err = new Error('评论内容不能为空'); err.statusCode = 400; throw err; }
+  const comment = {
+    _id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    '工单编号': report['编号'],
+    '作者': fbStr(body['作者'], 30) || (official ? 'Nyanlight 管理员' : '匿名星友'),
+    '内容': content,
+    '是否官方': Boolean(official),
+    '提交时间': new Date().toISOString()
+  };
+  data.comments.push(comment);
+  return comment;
+}
+async function feedbackIsAdmin(req) {
+  if (!req.session || !req.session.username) return false;
+  try {
+    const acc = await findAccount(req.session.username);
+    return !!(acc && (acc.role === 'admin' || acc.role === 'super_admin'));
+  } catch (e) { return false; }
+}
+
+app.get('/feedback', (req, res) => res.sendFile(path.join(__dirname, 'public', 'feedback.html')));
+
+app.get('/api/feedback/bootstrap', async (req, res) => {
+  try {
+    const data = await readFeedbackData();
+    res.json({ reports: data.reports, comments: data.comments, stats: fbStats(data) });
+  } catch (e) { res.status(500).json({ error: '加载反馈失败: ' + e.message }); }
+});
+app.get('/api/feedback/stats', async (req, res) => {
+  try {
+    const data = await readFeedbackData();
+    res.json(fbStats(data));
+  } catch (e) { res.status(500).json({ error: '加载统计失败: ' + e.message }); }
+});
+app.post('/api/feedback/reports', async (req, res) => {
+  try {
+    const report = await mutateFeedback(d => fbCreate(d, req.body || {}));
+    res.status(201).json({ report });
+  } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); }
+});
+app.patch('/api/feedback/reports/:id', async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (body.set && Object.keys(body.set).length > 0) {
+      const admin = await feedbackIsAdmin(req);
+      if (!admin) return res.status(403).json({ error: '需要管理员登录才能审核工单' });
+    }
+    const report = await mutateFeedback(d => fbPatch(d, req.params.id, body));
+    res.json({ report });
+  } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); }
+});
+app.post('/api/feedback/reports/:id/comments', async (req, res) => {
+  try {
+    const official = await feedbackIsAdmin(req);
+    const comment = await mutateFeedback(d => fbAddComment(d, req.params.id, req.body || {}, official));
+    res.status(201).json({ comment });
+  } catch (e) { res.status(e.statusCode || 500).json({ error: e.message }); }
+});
+
 // SPA 兜底
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
