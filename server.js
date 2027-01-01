@@ -49,7 +49,7 @@ dns.lookup = function (hostname, options, callback) {
 
 // ============ 配置（可用环境变量覆盖） ============
 const CONFIG = {
-  githubToken: process.env.GITHUB_TOKEN || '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',
+  githubToken: process.env.GITHUB_TOKEN || '',
   repoOwner: process.env.GITHUB_OWNER || 'leneve2025-pixel',
   repoName: process.env.GITHUB_REPO || 'leoblogdata',
   adminCode: process.env.ADMIN_CODE || 'lux2026', // 管理员注册邀请码
@@ -58,6 +58,11 @@ const CONFIG = {
     password: process.env.SUPER_ADMIN_PASS || '#include'
   }
 };
+
+if (!CONFIG.githubToken) {
+  console.error('❌ 缺少 GITHUB_TOKEN：请在 Render 环境变量（或 local.config.json）中配置有 repo 权限的 GitHub Token');
+  process.exit(1);
+}
 
 const octokit = new Octokit({ auth: CONFIG.githubToken });
 

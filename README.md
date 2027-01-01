@@ -42,11 +42,13 @@ app_port: 7860
 
 ## 📦 第二步：创建数据仓库
 
-1. 在 GitHub 新建一个仓库，名字必须是 **`lux-s-blog`**（用户名 `lux-cmd2026` 下）
+1. 在 GitHub 新建一个**私有**数据仓库，默认指向 `leneve2025-pixel/leoblogdata`（可用 `GITHUB_OWNER` / `GITHUB_REPO` 覆盖）
 2. 建议设为 **Private**（私有），因为里面有用户数据
 3. 不需要 README，空仓库即可，程序首次启动会自动初始化
 
 > 想用别的仓库名？设置环境变量 `GITHUB_OWNER` 和 `GITHUB_REPO` 覆盖即可。
+>
+> ⚠️ 旧版曾在 `server.js` 中硬编码过一个 GitHub Token（已失效并被吊销），现已移除；请通过环境变量提供新的 Token。
 
 ## 💻 第三步：本地运行
 
@@ -124,8 +126,8 @@ npm start
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `GITHUB_TOKEN` | 无（**必填**） | 上面申请的 Token |
-| `GITHUB_OWNER` | `lux-cmd2026` | 数据仓库的所有者 |
-| `GITHUB_REPO` | `lux-s-blog` | 数据仓库名 |
+| `GITHUB_OWNER` | `leneve2025-pixel` | 数据仓库的所有者 |
+| `GITHUB_REPO` | `leoblogdata` | 数据仓库名 |
 | `ADMIN_CODE` | `guangjiang666` | 管理员注册邀请码 |
 | `SUPER_ADMIN_USER` | `光酱喵` | 超管用户名（仅首次初始化生效） |
 | `SUPER_ADMIN_PASS` | `#include` | 超管初始密码（仅首次初始化生效） |
